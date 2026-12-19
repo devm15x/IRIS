@@ -5,10 +5,32 @@ import (
     "log"
     "net"
     "bufio"
+    "strings"
+   "database/sql"
+   _ "modernc.org/sqlite"
 )
+
+
+type SearchParams struct {
+    Keywords []string
+    DateFrom string
+    DateTo   string
+    Author   string
+}
 
 func main() {
     fmt.Println("Information Retrieval and Indexing System v1.0.0")
+    db, err := sql.Open("sqlite", "database.db")
+    if err != nil {
+        log.Fatal(err)
+    } 
+    defer db.Close()
+
+    if err := db.Ping(); err != nil {
+        log.Fatal(err)
+    }  
+
+    log.Println("Database connected")
     ln, err := net.Listen("tcp", ":9000")
     if err != nil {
         log.Fatal(err)
@@ -25,10 +47,10 @@ func main() {
         defer conn.Close()
     
         log.Println("Client connected from", conn.RemoteAddr())
-        handleConn(conn)
+        handleConn(conn, db)
     }   
 }
-func handleConn(conn net.Conn) {
+func handleConn(conn net.Conn, db *sql.DB) {
     defer conn.Close()
 
     scanner := bufio.NewScanner(conn)
@@ -49,9 +71,12 @@ func handleConn(conn net.Conn) {
             fmt.Fprint(conn, "\nlogin incorrect.\n")
                 return
     }
+    params := SearchParams{}
+
     fmt.Fprintf(conn, "welcome \n")
     fmt.Fprintf(conn, "$ ")
     for scanner.Scan() {
+        name, value, found := strings.Cut(scanner.Text(), "=")
         if scanner.Text() == "help" {
             fmt.Fprintf(conn, "IRIS command listing: \n")
             fmt.Fprintf(conn, "version\n")
@@ -67,10 +92,11 @@ func handleConn(conn net.Conn) {
         } else if scanner.Text() == "clear" {
             fmt.Fprint(conn, "\033[2J\033[H")
         } else if scanner.Text() == "exit" {
-            fmt.Fprint(conn, "logout")
+            fmt.Fprint(conn, "session terminated")
             return
         } else if scanner.Text() == "show" {
-            fmt.Fprintf(conn, "keywords = <keywords>\n")
+            fmt.Fprintf(conn, "keywords = %s\n",
+                strings.Join(params.Keywords, ", "))
             fmt.Fprintf(conn, "exclude = <exclusions>\n")
             fmt.Fprintf(conn, "datefrom = <date from>\n")
             fmt.Fprintf(conn, "dateto = <date to>\n")
@@ -83,6 +109,38 @@ func handleConn(conn net.Conn) {
             fmt.Fprintf(conn, "match = <all, any>\n")
         } else if scanner.Text() == "go" {
             fmt.Fprintf(conn, "retreiving records \n")
+            query := strings.Join(params.Keywords, " AND ")
+            rows, err := db.Query("SELECT rowid, title FROM records WHERE records MATCH ? ORDER BY rank", query,)
+            if err != nil {
+                fmt.Fprintf(conn, "Search failed: %s\n", err)
+                fmt.Fprint(conn, "$ ")
+                continue
+            }
+            for rows.Next() {
+                var id int64
+                var title string
+
+                err := rows.Scan(&id, &title)
+                if err != nil {
+                    log.Println(err)
+                    break
+                }
+                fmt.Fprintf(conn, "%d: %s\n", id, title)
+            }
+
+            if err := rows.Err(); err != nil {
+                    log.Println(err)
+            }
+
+            rows.Close()
+        } else if found && strings.TrimSpace(name) == "keywords" {
+            params.Keywords = nil
+            parts := strings.Split(value, ",")
+            for _, part := range parts {
+                word := strings.TrimSpace(part)
+                word = strings.Trim(word, "\"")
+                params.Keywords = append(params.Keywords, word)
+            } 
         } else {
             fmt.Fprintf(conn, "invalid\n")
         }
