@@ -38,6 +38,7 @@ func main() {
     defer ln.Close()
 
     log.Println("Listening on", ln.Addr())
+    tty := 0
     for {
         conn, err := ln.Accept()
 
@@ -45,16 +46,16 @@ func main() {
             log.Fatal(err)
         }
         defer conn.Close()
-    
         log.Println("Client connected from", conn.RemoteAddr())
-        handleConn(conn, db)
+        tty++
+        go handleConn(conn, db, tty)
     }   
 }
-func handleConn(conn net.Conn, db *sql.DB) {
+func handleConn(conn net.Conn, db *sql.DB, tty int) {
     defer conn.Close()
 
     scanner := bufio.NewScanner(conn)
-    fmt.Fprintf(conn, "IRIS/1.0 (tty01) \n")
+    fmt.Fprintf(conn, "IRIS/1.0 (tty%02d) \n", tty)
     fmt.Fprintf(conn, "username: ")
     if !scanner.Scan() {
         return
