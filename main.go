@@ -123,7 +123,7 @@ func handleConn(conn net.Conn, db *sql.DB, tty int) {
 			var rows *sql.Rows
 			var err error
 
-			if len(params.Keywords) == 0 {
+			if strings.TrimSpace(query) == "" {
 				rows, err = db.Query("SELECT rowid, title FROM records WHERE author LIKE ? ORDER BY title", authorQuery)
 			} else {
 				rows, err = db.Query("SELECT rowid, title FROM records WHERE records MATCH ? AND author LIKE ? ORDER BY rank", query, authorQuery)
