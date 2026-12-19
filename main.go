@@ -107,7 +107,7 @@ func handleConn(conn net.Conn, db *sql.DB, tty int) {
 			fmt.Fprintf(conn, "exclude = <exclusions>\r\n")
 			fmt.Fprintf(conn, "datefrom = <date from>\r\n")
 			fmt.Fprintf(conn, "dateto = <date to>\r\n")
-			fmt.Fprintf(conn, "author = <author>\r\n")
+			fmt.Fprintf(conn, "author = %s\r\n", params.Author)
 			fmt.Fprintf(conn, "title = <title>\r\n")
 			fmt.Fprintf(conn, "category = <category>\r\n")
 			fmt.Fprintf(conn, "limit = <limit>\r\n")
@@ -118,7 +118,16 @@ func handleConn(conn net.Conn, db *sql.DB, tty int) {
 			fmt.Fprintf(conn, "retreiving records \r\n")
 			results = nil
 			query := strings.Join(params.Keywords, " AND ")
-			rows, err := db.Query("SELECT rowid, title FROM records WHERE records MATCH ? ORDER BY rank", query)
+			authorQuery := "%" + params.Author + "%"
+
+			var rows *sql.Rows
+			var err error
+
+			if len(params.Keywords) == 0 {
+				rows, err = db.Query("SELECT rowid, title FROM records WHERE author LIKE ? ORDER BY title", authorQuery)
+			} else {
+				rows, err = db.Query("SELECT rowid, title FROM records WHERE records MATCH ? AND author LIKE ? ORDER BY rank", query, authorQuery)
+			}
 			if err != nil {
 				fmt.Fprintf(conn, "Search failed: %s\r\n", err)
 				fmt.Fprint(conn, "$ ")
@@ -153,6 +162,10 @@ func handleConn(conn net.Conn, db *sql.DB, tty int) {
 				word = strings.Trim(word, "\"")
 				params.Keywords = append(params.Keywords, word)
 			}
+		} else if found && strings.TrimSpace(name) == "author" {
+			AuthorName := strings.TrimSpace(value)
+			AuthorName = strings.Trim(AuthorName, "\"")
+			params.Author = AuthorName
 		} else if numErr == nil {
 			if number >= 1 && number <= len(results) {
 				id := results[number-1].ID
