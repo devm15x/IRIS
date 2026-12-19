@@ -93,7 +93,7 @@ func handleConn(conn net.Conn, db *sql.DB, tty int) {
 			fmt.Fprintf(conn, "show\r\n")
 			fmt.Fprintf(conn, "go\r\n")
 		} else if scanner.Text() == "version" {
-			fmt.Fprintf(conn, "Information Retreival and Indexing System v1.0.0 \r\n")
+			fmt.Fprintf(conn, "Information Retrieval and Indexing System v1.0.0 \r\n")
 		} else if scanner.Text() == "whoami" {
 			fmt.Fprintf(conn, "%s \r\n", username)
 		} else if scanner.Text() == "clear" {
@@ -176,7 +176,7 @@ func handleConn(conn net.Conn, db *sql.DB, tty int) {
 				).Scan(&content)
 
 				if err != nil {
-					fmt.Fprintf(conn, "Retrieval failed: %s\r\n", err)
+					fmt.Fprintf(conn, "retrieval failed: %s\r\n", err)
 				} else {
 					content = strings.ReplaceAll(content, "\r\n", "\n")
 					content = strings.ReplaceAll(content, "\n", "\r\n")
