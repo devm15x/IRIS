@@ -21,6 +21,9 @@ type SearchParams struct {
 	DateFrom string
 	DateTo   string
 	Author   string
+	Title    string
+	Match    string
+	Exclude  []string
 }
 
 func main() {
@@ -76,7 +79,7 @@ func handleConn(conn net.Conn, db *sql.DB, tty int) {
 		fmt.Fprint(conn, "\r\nlogin incorrect.\r\n")
 		return
 	}
-	params := SearchParams{}
+	params := SearchParams{Match: "all"}
 	var results []SearchResult
 
 	fmt.Fprintf(conn, "welcome \r\n")
@@ -92,6 +95,7 @@ func handleConn(conn net.Conn, db *sql.DB, tty int) {
 			fmt.Fprintf(conn, "exit\r\n")
 			fmt.Fprintf(conn, "show\r\n")
 			fmt.Fprintf(conn, "go\r\n")
+			fmt.Fprintf(conn, "surpriseme\r\n")
 		} else if scanner.Text() == "version" {
 			fmt.Fprintf(conn, "Information Retrieval and Indexing System v1.0.0 \r\n")
 		} else if scanner.Text() == "whoami" {
@@ -104,29 +108,54 @@ func handleConn(conn net.Conn, db *sql.DB, tty int) {
 		} else if scanner.Text() == "show" {
 			fmt.Fprintf(conn, "keywords = %s\r\n",
 				strings.Join(params.Keywords, ", "))
-			fmt.Fprintf(conn, "exclude = <exclusions>\r\n")
+			fmt.Fprintf(conn, "exclusions = %s\r\n",
+				strings.Join(params.Exclude, ", "))
 			fmt.Fprintf(conn, "datefrom = <date from>\r\n")
 			fmt.Fprintf(conn, "dateto = <date to>\r\n")
 			fmt.Fprintf(conn, "author = %s\r\n", params.Author)
-			fmt.Fprintf(conn, "title = <title>\r\n")
+			fmt.Fprintf(conn, "title = %s\r\n", params.Title)
 			fmt.Fprintf(conn, "category = <category>\r\n")
 			fmt.Fprintf(conn, "limit = <limit>\r\n")
 			fmt.Fprintf(conn, "sort = <date>\r\n")
 			fmt.Fprintf(conn, "order = <asc, desc>\r\n")
-			fmt.Fprintf(conn, "match = <all, any>\r\n")
+			fmt.Fprintf(conn, "match = %s\r\n", params.Match)
 		} else if scanner.Text() == "go" {
 			fmt.Fprintf(conn, "retreiving records \r\n")
 			results = nil
-			query := strings.Join(params.Keywords, " AND ")
+			queryAndOrOr := " AND "
+			if params.Match == "any" {
+				queryAndOrOr = " OR "
+			}
+			query := strings.Join(params.Keywords, queryAndOrOr)
+			excludeQuery := strings.Join(params.Exclude, " OR ")
 			authorQuery := "%" + params.Author + "%"
+			titleQuery := "%" + params.Title + "%"
 
 			var rows *sql.Rows
 			var err error
 
-			if strings.TrimSpace(query) == "" {
-				rows, err = db.Query("SELECT rowid, title FROM records WHERE author LIKE ? ORDER BY title", authorQuery)
+			if strings.TrimSpace(query) != "" && strings.TrimSpace(excludeQuery) != "" {
+				query = "(" + query + ")"
+				query += " NOT "
+				excludeQuery = "(" + excludeQuery + ")"
+				query += excludeQuery
+			}
+
+			if strings.TrimSpace(query) == "" && strings.TrimSpace(excludeQuery) != "" {
+				rows, err = db.Query(
+					"SELECT rowid, title FROM records WHERE rowid NOT IN (SELECT rowid FROM records WHERE records MATCH ?) AND author LIKE ? AND title LIKE ? ORDER BY title",
+					excludeQuery, authorQuery, titleQuery,
+				)
+			} else if strings.TrimSpace(query) == "" {
+				rows, err = db.Query(
+					"SELECT rowid, title FROM records WHERE author LIKE ? AND title LIKE ? ORDER BY title",
+					authorQuery, titleQuery,
+				)
 			} else {
-				rows, err = db.Query("SELECT rowid, title FROM records WHERE records MATCH ? AND author LIKE ? ORDER BY rank", query, authorQuery)
+				rows, err = db.Query(
+					"SELECT rowid, title FROM records WHERE records MATCH ? AND author LIKE ? AND title LIKE ? ORDER BY rank",
+					query, authorQuery, titleQuery,
+				)
 			}
 			if err != nil {
 				fmt.Fprintf(conn, "Search failed: %s\r\n", err)
@@ -162,10 +191,33 @@ func handleConn(conn net.Conn, db *sql.DB, tty int) {
 				word = strings.Trim(word, "\"")
 				params.Keywords = append(params.Keywords, word)
 			}
+		} else if found && strings.TrimSpace(name) == "exclude" {
+			params.Exclude = nil
+			parts := strings.Split(value, ",")
+			for _, part := range parts {
+				word := strings.TrimSpace(part)
+				word = strings.Trim(word, "\"")
+				if word != "" {
+					params.Exclude = append(params.Exclude, word)
+				}
+			}
 		} else if found && strings.TrimSpace(name) == "author" {
 			AuthorName := strings.TrimSpace(value)
 			AuthorName = strings.Trim(AuthorName, "\"")
 			params.Author = AuthorName
+		} else if found && strings.TrimSpace(name) == "title" {
+			TitleName := strings.TrimSpace(value)
+			TitleName = strings.Trim(TitleName, "\"")
+			params.Title = TitleName
+		} else if found && strings.TrimSpace(name) == "match" {
+			MatchType := strings.TrimSpace(value)
+			MatchType = strings.Trim(MatchType, "\"")
+			MatchType = strings.ToLower(MatchType)
+			if MatchType == "all" || MatchType == "any" {
+				params.Match = MatchType
+			} else {
+				fmt.Fprintf(conn, "invalid match type\r\n")
+			}
 		} else if numErr == nil {
 			if number >= 1 && number <= len(results) {
 				id := results[number-1].ID
@@ -189,6 +241,18 @@ func handleConn(conn net.Conn, db *sql.DB, tty int) {
 			} else {
 				fmt.Fprint(conn, "invalid record number\r\n")
 			}
+		} else if scanner.Text() == "surpriseme" {
+			var title, author, content string
+			err := db.QueryRow(
+				"SELECT title, author, content FROM records ORDER BY RANDOM() LIMIT 1",
+			).Scan(&title, &author, &content)
+			if err != nil {
+				fmt.Fprintf(conn, "nuke searching failed: %s\r\n", err)
+				fmt.Fprint(conn, "$ ")
+				continue
+			}
+			content = title + "\nAuthor: " + author + "\n\n" + content
+			pager(conn, scanner, content)
 		} else {
 			fmt.Fprintf(conn, "invalid\r\n")
 		}

@@ -1,4 +1,4 @@
-"""IRIS bulk article importer. Requires: pip install trafilatura beautifulsoup4"""
+"""IRIS bulk importer v4: URLs and local HTML. Requires: pip install trafilatura beautifulsoup4"""
 import argparse
 from datetime import datetime
 import hashlib
@@ -8,7 +8,7 @@ import sqlite3
 import textwrap
 import unicodedata
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, quote
 
 import trafilatura
 from bs4 import BeautifulSoup
@@ -43,6 +43,58 @@ def site_author_from_url(url):
     else:
         core = host
     return {'wikipedia': 'Wikipedia', 'wikibooks': 'Wikibooks', 'osdev': 'OSDev', 'archlinux': 'Arch Linux', 'go': 'Go', 'gutenberg': 'Gutenberg'}.get(core, core.capitalize() if core else host)
+
+
+def is_web_url(value):
+    try:
+        parts = urlsplit(value)
+        return parts.scheme.lower() in ('http', 'https') and bool(parts.hostname)
+    except ValueError:
+        return False
+
+
+def load_source(entry, list_dir):
+    """Return (HTML, stable source ID, original web URL, fallback title)."""
+    if is_web_url(entry):
+        html = trafilatura.fetch_url(entry)
+        if not html:
+            raise ValueError('Download failed')
+        return html, entry, entry, entry
+
+    # Non-URLs are treated as HTML paths relative to the URL list.
+    path = Path(entry.strip('"')).expanduser()
+    if not path.is_absolute():
+        path = list_dir / path
+    path = path.resolve()
+    if path.suffix.lower() not in ('.html', '.htm'):
+        raise ValueError('Expected an HTTP(S) URL or a local .html/.htm file')
+    if not path.is_file():
+        raise ValueError(f'Local HTML file not found: {path.name}')
+
+    # Parse bytes to honour the encoding declared by the saved page.
+    soup = BeautifulSoup(path.read_bytes(), 'html.parser')
+    original_url = None
+    canonical = soup.find('link', rel='canonical')
+    og_url = soup.find('meta', attrs={'property': 'og:url'})
+    for candidate in (
+        canonical.get('href') if canonical else None,
+        og_url.get('content') if og_url else None,
+    ):
+        if candidate and is_web_url(candidate):
+            original_url = candidate
+            break
+
+    # Local files have their own identities: they never overwrite a web
+    # record just because the saved page advertises the same canonical URL.
+    # Avoid storing an absolute personal filesystem path in the database.
+    try:
+        name = path.relative_to(list_dir).as_posix()
+    except ValueError:
+        fingerprint = hashlib.sha256(str(path).encode('utf-8')).hexdigest()
+        name = path.name + '#' + fingerprint
+    source_id = 'local:' + quote(name, safe='/')
+    title = soup.title.get_text(' ', strip=True) if soup.title else path.stem
+    return str(soup), source_id, original_url, title or path.stem
 
 
 def wrap_paragraph(line, width=MAX_WIDTH):
@@ -178,9 +230,10 @@ def main():
     parser.add_argument('urls', nargs='?', default='urls.txt')
     parser.add_argument('--db', default='database.db')
     args = parser.parse_args()
+    list_path = Path(args.urls).resolve()
     urls = list(dict.fromkeys(
         line.strip()
-        for line in Path(args.urls).read_text(encoding='utf-8-sig').splitlines()
+        for line in list_path.read_text(encoding='utf-8-sig').splitlines()
         if line.strip() and not line.lstrip().startswith('#')
     ))
     db_path = Path(args.db).resolve()
@@ -188,7 +241,7 @@ def main():
         parser.error(f'Database not found: {db_path}')
 
     imported = updated = skipped = failed = 0
-    print(f'IRIS BULK IMPORT UTILITY\n{len(urls)} URLs queued.\n')
+    print(f'IRIS BULK IMPORT UTILITY\n{len(urls)} sources queued.\n')
     backup = db_path.with_name(db_path.name + "." + datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".bak")
     with sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True) as source, sqlite3.connect(backup) as dest:
         source.backup(dest)
@@ -198,19 +251,13 @@ def main():
         for i, url in enumerate(urls, 1):
             print(f'[{i}/{len(urls)}] {url}', flush=True)
             try:
-                parsed = urlsplit(url)
-                if parsed.scheme not in ('http', 'https') or not parsed.hostname:
-                    raise ValueError('Expected an HTTP or HTTPS URL')
-
-                html = trafilatura.fetch_url(url)
-                if not html:
-                    raise ValueError('Download failed')
+                html, url, original_url, fallback_title = load_source(url, list_path.parent)
 
                 clean_html, tables = extract_html_tables_and_clean_html(html)
 
                 result = trafilatura.extract(
                     clean_html,
-                    url=url,
+                    url=original_url,
                     output_format='json',
                     with_metadata=True,
                     include_comments=False,
@@ -229,8 +276,8 @@ def main():
 
                 title = ascii_text(data.get('title'))
                 if title.lower() in ('', 'unknown', 'none', 'n/a', 'untitled'):
-                    title = ascii_text(url)
-                site_author = site_author_from_url(url)
+                    title = ascii_text(fallback_title) or 'Local document'
+                site_author = site_author_from_url(original_url) if original_url else 'Local HTML'
                 extracted_author = ascii_text(data.get('author'))
                 if missing(extracted_author) or site_author.lower() == 'wikipedia':
                     author = site_author
@@ -250,6 +297,8 @@ def main():
                     sections.append(prose)
                 if len(tables) > 1:
                     sections.extend(tables[1:])
+                if original_url and url != original_url:
+                    sections.append('Original URL: ' + ascii_text(original_url))
                 sections.append('Source: ' + ascii_text(url))
 
                 content = '\n\n'.join(sections)
@@ -274,7 +323,7 @@ def main():
                         if missing(data.get('title')):
                             title = old_title or title
                         if missing(extracted_author) and site_author.lower() != 'wikipedia':
-                            author = old_author if not missing(old_author) else site_author
+                            author = old_author if not missing(old_author) and old_author != 'Local HTML' else site_author
                         if missing(author):
                             author = site_author
                         if missing(date):
