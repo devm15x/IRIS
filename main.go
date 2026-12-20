@@ -9,6 +9,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type SearchResult struct {
@@ -110,7 +111,7 @@ func handleConn(conn net.Conn, db *sql.DB, tty int) {
 				strings.Join(params.Keywords, ", "))
 			fmt.Fprintf(conn, "exclusions = %s\r\n",
 				strings.Join(params.Exclude, ", "))
-			fmt.Fprintf(conn, "datefrom = <date from>\r\n")
+			fmt.Fprintf(conn, "datefrom = %s\r\n", params.DateFrom)
 			fmt.Fprintf(conn, "dateto = <date to>\r\n")
 			fmt.Fprintf(conn, "author = %s\r\n", params.Author)
 			fmt.Fprintf(conn, "title = %s\r\n", params.Title)
@@ -143,18 +144,18 @@ func handleConn(conn net.Conn, db *sql.DB, tty int) {
 
 			if strings.TrimSpace(query) == "" && strings.TrimSpace(excludeQuery) != "" {
 				rows, err = db.Query(
-					"SELECT rowid, title FROM records WHERE rowid NOT IN (SELECT rowid FROM records WHERE records MATCH ?) AND author LIKE ? AND title LIKE ? ORDER BY title",
-					excludeQuery, authorQuery, titleQuery,
+					"SELECT rowid, title FROM records WHERE rowid NOT IN (SELECT rowid FROM records WHERE records MATCH ?) AND author LIKE ? AND title LIKE ? AND (? = '' OR date >= ?) ORDER BY title",
+					excludeQuery, authorQuery, titleQuery, params.DateFrom, params.DateFrom,
 				)
 			} else if strings.TrimSpace(query) == "" {
 				rows, err = db.Query(
-					"SELECT rowid, title FROM records WHERE author LIKE ? AND title LIKE ? ORDER BY title",
-					authorQuery, titleQuery,
+					"SELECT rowid, title FROM records WHERE author LIKE ? AND title LIKE ? AND (? = '' OR date >= ?) ORDER BY title",
+					authorQuery, titleQuery, params.DateFrom, params.DateFrom,
 				)
 			} else {
 				rows, err = db.Query(
-					"SELECT rowid, title FROM records WHERE records MATCH ? AND author LIKE ? AND title LIKE ? ORDER BY rank",
-					query, authorQuery, titleQuery,
+					"SELECT rowid, title FROM records WHERE records MATCH ? AND author LIKE ? AND title LIKE ? AND (? = '' OR date >= ?) ORDER BY rank",
+					query, authorQuery, titleQuery, params.DateFrom, params.DateFrom,
 				)
 			}
 			if err != nil {
@@ -218,6 +219,21 @@ func handleConn(conn net.Conn, db *sql.DB, tty int) {
 			} else {
 				fmt.Fprintf(conn, "invalid match type\r\n")
 			}
+		} else if found && strings.TrimSpace(name) == "datefrom" {
+			Date := strings.TrimSpace(value)
+			Date = strings.Trim(Date, "\"")
+			const layout = "2006-01-02"
+			_, err := time.Parse(layout, Date)
+			if err != nil {
+				if Date == "" {
+					params.DateFrom = Date
+				} else {
+					fmt.Fprintf(conn, "not a valid date \r\n")
+					fmt.Fprintf(conn, "$ ")
+					continue
+				}
+			}
+			params.DateFrom = Date
 		} else if numErr == nil {
 			if number >= 1 && number <= len(results) {
 				id := results[number-1].ID
