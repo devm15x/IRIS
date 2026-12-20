@@ -1,0 +1,108 @@
+name: IRIS Build and Release
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        include:
+          - os: windows
+            arch: amd64
+            extension: .exe
+          - os: linux
+            arch: amd64
+            extension: ""
+          - os: linux
+            arch: arm64
+            extension: ""
+          - os: darwin
+            arch: amd64
+            extension: ""
+          - os: darwin
+            arch: arm64
+            extension: ""
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: go test -v ./...
+
+      - name: Build
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: 0
+        run: |
+          mkdir -p package
+          go build -ldflags="-s -w" \
+            -o package/iris${{ matrix.extension }} .
+
+      - name: Include database
+        run: cp database.db package/
+
+      - name: Package
+        run: |
+          cd package
+          zip -r ../iris-${{ matrix.os }}-${{ matrix.arch }}.zip .
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iris-${{ matrix.os }}-${{ matrix.arch }}
+          path: iris-${{ matrix.os }}-${{ matrix.arch }}.zip
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    permissions:
+      contents: write
+
+    concurrency:
+      group: iris-release
+      cancel-in-progress: true
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download builds
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Update release tag
+        run: |
+          git tag -f nightly
+          git push origin refs/tags/nightly --force
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nightly
+          name: IRIS Latest Development Build
+          prerelease: true
+          body: |
+            Automatically generated IRIS development build.
+
+            Commit: ${{ github.sha }}
+
+            Extract the archive and keep database.db
+            in the same directory as the executable.
+          files: dist/*.zip
+          fail_on_unmatched_files: true
