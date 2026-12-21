@@ -25,6 +25,7 @@ type SearchParams struct {
 	Title    string
 	Match    string
 	Exclude  []string
+	Limiter int
 }
 
 func main() {
@@ -61,26 +62,29 @@ func main() {
 }
 func handleConn(conn net.Conn, db *sql.DB, tty int) {
 	defer conn.Close()
-
+	enablepass := false
 	scanner := bufio.NewScanner(conn)
 	fmt.Fprintf(conn, "IRIS/1.0 (tty%02d) \r\n", tty)
-	fmt.Fprintf(conn, "username: ")
-	if !scanner.Scan() {
-		return
-	}
-	username := scanner.Text()
+	username := "user"
+	if enablepass {
+		fmt.Fprintf(conn, "username: ")
+		if !scanner.Scan() {
+			return
+		}
+		username = scanner.Text()
 
-	fmt.Fprintf(conn, "password for %s: ", username)
-	if !scanner.Scan() {
-		return
-	}
-	password := scanner.Text()
+		fmt.Fprintf(conn, "password for %s: ", username)
+		if !scanner.Scan() {
+			return
+		}
+		password := scanner.Text()
 
-	if username != "operator" || password != "pdp11" {
-		fmt.Fprint(conn, "\r\nlogin incorrect.\r\n")
-		return
+		if username != "operator" || password != "pdp11" {
+			fmt.Fprint(conn, "\r\nlogin incorrect.\r\n")
+			return
+		}
 	}
-	params := SearchParams{Match: "all"}
+	params := SearchParams{Match: "all", Limiter: -1}
 	var results []SearchResult
 
 	fmt.Fprintf(conn, "welcome \r\n")
@@ -100,7 +104,11 @@ func handleConn(conn net.Conn, db *sql.DB, tty int) {
 		} else if scanner.Text() == "version" {
 			fmt.Fprintf(conn, "Information Retrieval and Indexing System v1.0.0 \r\n")
 		} else if scanner.Text() == "whoami" {
-			fmt.Fprintf(conn, "%s \r\n", username)
+			if enablepass {
+				fmt.Fprintf(conn, "%s \r\n", username)
+			} else {
+				fmt.Fprintf(conn, "user \r\n")
+			}
 		} else if scanner.Text() == "clear" {
 			fmt.Fprint(conn, "\033[2J\033[H")
 		} else if scanner.Text() == "exit" {
@@ -116,7 +124,7 @@ func handleConn(conn net.Conn, db *sql.DB, tty int) {
 			fmt.Fprintf(conn, "author = %s\r\n", params.Author)
 			fmt.Fprintf(conn, "title = %s\r\n", params.Title)
 			fmt.Fprintf(conn, "category = <category>\r\n")
-			fmt.Fprintf(conn, "limit = <limit>\r\n")
+			fmt.Fprintf(conn, "limit = %d\r\n", params.Limiter)
 			fmt.Fprintf(conn, "sort = <date>\r\n")
 			fmt.Fprintf(conn, "order = <asc, desc>\r\n")
 			fmt.Fprintf(conn, "match = %s\r\n", params.Match)
@@ -144,18 +152,18 @@ func handleConn(conn net.Conn, db *sql.DB, tty int) {
 
 			if strings.TrimSpace(query) == "" && strings.TrimSpace(excludeQuery) != "" {
 				rows, err = db.Query(
-					"SELECT rowid, title FROM records WHERE rowid NOT IN (SELECT rowid FROM records WHERE records MATCH ?) AND author LIKE ? AND title LIKE ? AND (? = '' OR date >= ?) AND (? = '' OR date <= ?) ORDER BY title",
-					excludeQuery, authorQuery, titleQuery, params.DateFrom, params.DateFrom, params.DateTo, params.DateTo,
+					"SELECT rowid, title FROM records WHERE rowid NOT IN (SELECT rowid FROM records WHERE records MATCH ?) AND author LIKE ? AND title LIKE ? AND (? = '' OR date >= ?) AND (? = '' OR date <= ?) ORDER BY title LIMIT ?",
+					excludeQuery, authorQuery, titleQuery, params.DateFrom, params.DateFrom, params.DateTo, params.DateTo, params.Limiter,
 				)
 			} else if strings.TrimSpace(query) == "" {
 				rows, err = db.Query(
-					"SELECT rowid, title FROM records WHERE author LIKE ? AND title LIKE ? AND (? = '' OR date >= ?) AND (? = '' OR date <= ?) ORDER BY title",
-					authorQuery, titleQuery, params.DateFrom, params.DateFrom, params.DateTo, params.DateTo,
+					"SELECT rowid, title FROM records WHERE author LIKE ? AND title LIKE ? AND (? = '' OR date >= ?) AND (? = '' OR date <= ?) ORDER BY title LIMIT ?",
+					authorQuery, titleQuery, params.DateFrom, params.DateFrom, params.DateTo, params.DateTo, params.Limiter,
 				)
 			} else {
 				rows, err = db.Query(
-					"SELECT rowid, title FROM records WHERE records MATCH ? AND author LIKE ? AND title LIKE ? AND (? = '' OR date >= ?) AND (? = '' OR date <= ?) ORDER BY rank",
-					query, authorQuery, titleQuery, params.DateFrom, params.DateFrom, params.DateTo, params.DateTo,
+					"SELECT rowid, title FROM records WHERE records MATCH ? AND author LIKE ? AND title LIKE ? AND (? = '' OR date >= ?) AND (? = '' OR date <= ?) ORDER BY rank LIMIT ?",
+					query, authorQuery, titleQuery, params.DateFrom, params.DateFrom, params.DateTo, params.DateTo, params.Limiter,
 				)
 			}
 			if err != nil {
@@ -249,6 +257,18 @@ func handleConn(conn net.Conn, db *sql.DB, tty int) {
 				}
 			}
 			params.DateTo = Date
+		} else if found && strings.TrimSpace(name) == "limit" {
+			Limit := strings.TrimSpace(value)
+			Limit = strings.Trim(Limit, "\"")
+			LimitInt, err := strconv.Atoi(Limit)
+			if err != nil {
+				fmt.Fprintf(conn, "not a valid number")
+				continue
+			}
+			if LimitInt == 0 {
+				LimitInt = -1
+			}
+			params.Limiter = LimitInt
 		} else if numErr == nil {
 			if number >= 1 && number <= len(results) {
 				id := results[number-1].ID
